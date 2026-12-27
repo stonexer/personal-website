@@ -88,6 +88,8 @@ const { coat = 'silver' } = Astro.props;
 </style>
 
 <script>
+  import { Ground, readObstacles, type Point } from '../lib/textRoute';
+
   type Vec = [number, number, number];
   type Pose = Record<string, Vec>;
   type Dot = { x: number; y: number; r: number };
@@ -153,7 +155,13 @@ const { coat = 'silver' } = Astro.props;
     // Where the cat's feet are and where they are headed, in page px.
     let { x, y } = perch() ?? home(0.72);
     let perched = true; // still at its default spot, so it moves along with the layout
-    let target = { x, y };
+    let target: Point = { x, y };
+    // The corners still to walk through, ending at the target, and when and
+    // for which target they were worked out.
+    let route: Point[] = [];
+    let routedAt = -1;
+    let routedTo: Point = target;
+    let obstacles: ReturnType<typeof readObstacles> | null = null; // read again after a layout change
     let scrolledAt = -1;
     let away = false; // out of view because the page scrolled
     let mode: 'sit' | 'walk' | 'sleep' = 'sit';
@@ -269,6 +277,8 @@ const { coat = 'silver' } = Astro.props;
     }
 
     function resize() {
+      obstacles = null;
+      route = [];
       const dpr = window.devicePixelRatio || 1;
       canvas.width = Math.round(WIDTH * dpr);
       canvas.height = Math.round(HEIGHT * dpr);
@@ -317,7 +327,7 @@ const { coat = 'silver' } = Astro.props;
       } else if (pointer.seen && quiet < 1.5 && distance > (mode === 'walk' ? 70 : 120)) {
         // Stop beside the pointer and a little below, so as not to sit under it.
         const beside = Math.abs(px) > 12 ? -Math.sign(px) : side;
-        go(inPage(x + px + beside * 46, y - py + 34));
+        go(standBy(x + px, y - py, beside));
         chasing = true;
       } else if (mode === 'sit' && !petting && time > nextMove) {
         if (quiet > NAP_AFTER && settled()) {
@@ -329,9 +339,13 @@ const { coat = 'silver' } = Astro.props;
       }
 
       // Travel: turn first, then set off, and brake before the target.
-      const gapX = target.x - x;
-      const gapY = target.y - y;
-      const gap = Math.hypot(gapX, gapY);
+      if (mode === 'walk') followRoute();
+      const next = route[0] ?? target;
+      const gapX = next.x - x;
+      const gapY = next.y - y;
+      const reach = Math.hypot(gapX, gapY);
+      let gap = reach; // the whole way left to go
+      for (let i = 1; i < route.length; i++) gap += Math.hypot(route[i].x - route[i - 1].x, route[i].y - route[i - 1].y);
       const heading = Math.atan2(gapY / DEPTH, gapX);
       let want = 0;
       if (mode === 'walk') {
@@ -351,10 +365,10 @@ const { coat = 'silver' } = Astro.props;
       }
       speed = mix(speed, want, ease(want > speed ? 5 : 12, dt));
       if (mode === 'walk') {
-        const across = Math.abs(gapX) / gap;
-        const step = Math.min(speed * mix(DEPTH, 1, across) * dt, gap);
-        x += (gapX / gap) * step;
-        y += (gapY / gap) * step;
+        const across = Math.abs(gapX) / reach;
+        const step = Math.min(speed * mix(DEPTH, 1, across) * dt, reach);
+        x += (gapX / reach) * step;
+        y += (gapY / reach) * step;
         phase = (phase + (speed * dt) / SCALE / (stride() / planted())) % 1;
       }
 
@@ -404,7 +418,52 @@ const { coat = 'silver' } = Astro.props;
       lids = mix(lids, closed, ease(mode === 'sleep' ? 5 : 28, dt));
     }
 
-    function go(spot: { x: number; y: number }) {
+    /** The page around the viewport and the given points, for finding a way across. */
+    function ground(...points: Point[]) {
+      obstacles ??= readObstacles(track);
+      const box = track.getBoundingClientRect();
+      const min = inPage(0, 0);
+      const max = inPage(Infinity, Infinity);
+      const ys = [-box.top, window.innerHeight - box.top, ...points.map((p) => p.y)];
+      return new Ground(obstacles, {
+        left: 0,
+        right: box.width,
+        top: Math.max(0, Math.min(...ys) - 60),
+        bottom: Math.min(box.height, Math.max(...ys) + 60),
+      }, { left: min.x, top: min.y, right: max.x, bottom: max.y });
+    }
+
+    /** Plans a route when the target has moved on, and ticks off corners as they are reached. */
+    function followRoute() {
+      const moved = Math.hypot(target.x - routedTo.x, target.y - routedTo.y);
+      if (!route.length || (moved > 16 && time - routedAt > 0.15)) {
+        route = ground({ x, y }, target).route({ x, y }, target);
+        routedAt = time;
+        routedTo = target;
+      } else {
+        route[route.length - 1] = target;
+      }
+      while (route.length > 1 && Math.hypot(route[0].x - x, route[0].y - y) < 10) route.shift();
+    }
+
+    /** A place to stop near the pointer: beside it, or a little further off if that is clear of text. */
+    function standBy(atX: number, atY: number, beside: number) {
+      const here = ground();
+      let best = inPage(atX + beside * 46, atY + 34);
+      let least = here.covered(best) * 100;
+      for (const away of [55, 80, 105]) {
+        for (let i = 0; i < 12; i++) {
+          const angle = (i / 12) * TAU;
+          const spot = inPage(atX + Math.cos(angle) * away, atY + 30 + Math.sin(angle) * away);
+          // Clear ground matters most, then being close to the pointer, then a short walk.
+          const score = here.covered(spot) * 100 + (away - 46) * 0.5 + Math.hypot(spot.x - x, spot.y - y) * 0.02;
+          if (score < least - 3) [best, least] = [spot, score];
+        }
+      }
+      return best;
+    }
+
+    function go(spot: Point) {
       target = spot;
       chasing = false;
       if (Math.hypot(spot.x - x, spot.y - y) > 25) {
