@@ -960,7 +960,6 @@ const { coat = 'silver' } = Astro.props;
     document.documentElement.addEventListener('pointerleave', () => (pointer.seen = false));
 
     new ResizeObserver(resize).observe(track);
-    document.fonts.ready.then(resize); // the title may shift once its font arrives
     new MutationObserver(() => {
       colors = readColors();
       draw();
@@ -976,7 +975,6 @@ const { coat = 'silver' } = Astro.props;
       y += shift;
       target = { x: target.x, y: target.y + shift };
       resize();
-      document.fonts.ready.then(resize);
     });
     sync();
   }

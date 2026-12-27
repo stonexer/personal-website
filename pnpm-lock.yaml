@@ -11,12 +11,6 @@ dependencies:
   '@astrojs/tailwind':
     specifier: ^6.0.0
     version: 6.0.2(astro@5.18.2)(tailwindcss@3.4.19)
-  '@fontsource-variable/noto-serif-sc':
-    specifier: ^6.0.0
-    version: 6.0.0
-  '@fontsource-variable/source-serif-4':
-    specifier: ^6.0.0
-    version: 6.0.0
   astro:
     specifier: ^5.16.9
     version: 5.18.2(typescript@5.9.3)
@@ -818,14 +812,6 @@ packages:
     requiresBuild: true
     dev: false
     optional: true
-
-  /@fontsource-variable/noto-serif-sc@6.0.0:
-    resolution: {integrity: sha512-ETxETM+Xou14fzeartXyQHnrS01t0NimzlacqS2puZuVp7Oav4kK8Xfs0FJ34cYl3kYlTc862S8u04BD4ClyYw==}
-    dev: false
-
-  /@fontsource-variable/source-serif-4@6.0.0:
-    resolution: {integrity: sha512-i6JxhZAlKfcba3twICp/GYWIBB5Yg+0CipG0hugNdfsvAdSJe17LDbo8HGSpqJKQeV9MiGxlt7W6DvQq70OaBg==}
-    dev: false
 
   /@img/colour@1.1.0:
     resolution: {integrity: sha512-Td76q7j57o/tLVdgS746cYARfSyxk8iEfRxewL9h4OMzYhbW4TAcppl0mT4eyqXddh6L/jwoM75mo7ixa/pCeQ==}
