@@ -28,12 +28,7 @@ const intro = `${t('home.intro.before')}${nameList}${t('home.intro.after')}`;
   <p class="mb-8">
     {t('home.intro.before')}{
       projects.map((project, i) => (
-        <>
-          {i > 0 && (i === projects.length - 1 ? t('home.intro.and') : t('home.intro.sep'))}
-          <a class="ruled" href={project.url}>
-            {project.name}
-          </a>
-        </>
+        <>{i > 0 && (i === projects.length - 1 ? t('home.intro.and') : t('home.intro.sep'))}<a class="ruled" href={project.url}>{project.name}</a></>
       ))
     }{t('home.intro.after')}
   </p>

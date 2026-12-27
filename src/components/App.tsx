@@ -107,7 +107,7 @@ export default function App() {
             </span>
             <span>and</span>
             <a
-              href="https://x.com/TianxinShi"
+              href="https://x.com/SToneoneX"
               className="text-black underline decoration-black/50 decoration-[1px] underline-offset-[3px] hover:decoration-black"
             >
               X

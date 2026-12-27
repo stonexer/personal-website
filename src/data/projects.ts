@@ -14,21 +14,21 @@ export interface Project {
 
 export const projects: Project[] = [
   {
-    name: 'Superdesign',
+    name: 'treg',
+    url: 'https://treg.to',
+    since: '2026',
+    blurb: {
+      en: 'Thousands of external APIs, one place for agents to find and call them. Describe the task; treg finds the tool.',
+      zh: '几千个外部 API，agent 在一处就能找到和调用。描述任务，treg 帮你找到工具。',
+    },
+  },
+  {
+    name: 'superdesign',
     url: 'https://superdesign.dev',
     since: '2026',
     blurb: {
       en: 'An AI product design agent. Describe an interface; get something you can actually ship.',
       zh: 'AI 产品设计 Agent。描述一个界面，拿到可以真正落地的东西。',
-    },
-  },
-  {
-    name: 'Loopany',
-    url: 'https://loopany.ai',
-    since: '2026',
-    blurb: {
-      en: 'Maybe getting an agent through a looooong task only takes a dozen scheduled jobs, working together?',
-      zh: '让 Agent 完成一个很很很长的任务，也许只需要一打相互配合的定时任务？',
     },
   },
 ];
