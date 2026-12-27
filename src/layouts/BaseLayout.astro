@@ -1,7 +1,12 @@
 ---
+import '@fontsource-variable/source-serif-4/opsz.css';
+import '@fontsource-variable/source-serif-4/opsz-italic.css';
+import '@fontsource-variable/noto-serif-sc';
 import '../styles/global.css';
+import { ClientRouter } from 'astro:transitions';
 import Header from '../components/Header.astro';
 import Footer from '../components/Footer.astro';
+import Cat from '../components/Cat.astro';
 import { useTranslations, type Lang } from '../i18n/ui';
 
 interface Props {
@@ -20,7 +25,7 @@ const pageDesc = description?.trim();
 ---
 
 <!doctype html>
-<html lang={lang}>
+<html lang={lang} transition:animate="none">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -41,14 +46,22 @@ const pageDesc = description?.trim();
         if (stored === 'dark' || (!stored && prefersDark)) {
           document.documentElement.classList.add('dark');
         }
+        // Moving between pages swaps <html>'s attributes, so carry the theme over.
+        document.addEventListener('astro:before-swap', (event) => {
+          const dark = document.documentElement.classList.contains('dark');
+          event.newDocument.documentElement.classList.toggle('dark', dark);
+        });
       })();
     </script>
+    <!-- Swaps page content in place, so the cat carries on undisturbed. -->
+    <ClientRouter />
   </head>
-  <body class="px-5">
+  <body class="relative px-5">
     <Header lang={lang} altUrl={altUrl} />
     <main class="mx-auto max-w-measure">
       <slot />
     </main>
     <Footer lang={lang} />
+    <Cat />
   </body>
 </html>

@@ -1,0 +1,983 @@
+---
+/**
+ * A small cat that roams the whole page. It follows the pointer, bats at
+ * clicks, enjoys being petted, and naps when nothing happens. Left alone it
+ * sits beside the site title, or in the margin once the title has scrolled
+ * away. Screens too narrow for a margin keep it in the footer.
+ *
+ * It is kept alive across page changes: the same element moves into the new
+ * page and the cat stays where it was on screen.
+ *
+ * The cat is a 3D skeleton of round bones projected onto a canvas as a flat
+ * silhouette, so it can turn, sit and curl up without any drawn frames. Points
+ * are [forward, up, side] in cat units, with the ground at up = 0. The silver
+ * coat is a classic tabby American Shorthair; its markings are laid out on the
+ * body's surface, so they turn with it.
+ */
+interface Props {
+  coat?: 'silver' | 'black';
+}
+
+const { coat = 'silver' } = Astro.props;
+---
+
+<div class="cat-track" data-cat-track data-coat={coat} transition:persist="cat" aria-hidden="true">
+  <canvas class="cat" data-cat></canvas>
+</div>
+
+<style>
+  .cat-track {
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    overflow: clip;
+    pointer-events: none;
+    --cat-shadow: rgb(0 0 0 / 0.09);
+    --cat-z: var(--tx);
+  }
+
+  .cat-track[data-coat='silver'] {
+    --cat-fur: #c6c7c6;
+    --cat-far: #a3a3a1;
+    --cat-light: #f3f2ef;
+    --cat-back: #aeafae;
+    --cat-belly: #dcdcda;
+    --cat-mid: #8e8c88;
+    --cat-stripe: #3f3c38;
+    --cat-crease: #7d7a74;
+    --cat-rim: #66625c;
+    --cat-eye: #a9bf74;
+    --cat-glow: #dbe5ac;
+    --cat-pupil: #201f1c;
+    --cat-nose: #b9807a;
+    --cat-ear: #dcb0a8;
+    --cat-whisker: #8d8a84;
+  }
+
+  .cat-track[data-coat='black'] {
+    --cat-fur: #0c0c0c;
+    --cat-far: #181817;
+    --cat-crease: #343331;
+    --cat-rim: transparent;
+    --cat-eye: #e8b33a;
+    --cat-pupil: #0c0c0c;
+  }
+
+  .cat {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 180px;
+    height: 150px;
+    will-change: transform;
+  }
+
+  :global(html.dark) .cat-track {
+    --cat-shadow: rgb(0 0 0 / 0.45);
+  }
+
+  :global(html.dark) .cat-track[data-coat='silver'] {
+    --cat-rim: #2c2a27;
+    --cat-whisker: #e4e2dc;
+  }
+
+  /* A black cat on a near-black page needs a rim to stay readable. */
+  :global(html.dark) .cat-track[data-coat='black'] {
+    --cat-rim: #67625a;
+  }
+</style>
+
+<script>
+  type Vec = [number, number, number];
+  type Pose = Record<string, Vec>;
+  type Dot = { x: number; y: number; r: number };
+  type Spot = { x: number; y: number; seen: boolean };
+
+  const WIDTH = 180;
+  const HEIGHT = 150;
+  const ORIGIN_X = WIDTH / 2;
+  const ORIGIN_Y = HEIGHT - 26;
+  const SCALE = 1.2; // px per cat unit
+  const MARGIN = 58; // px kept clear at the page's edges
+  const GUTTER = 125; // px beside the text needed to rest there
+  const DEPTH = 0.7; // how much slower it moves up and down the page than across
+  const TILT = 0.38; // camera looks slightly down
+  const WALK = 50; // px per second
+  const RUN = 185;
+  const NAP_AFTER = 14; // seconds without the pointer moving
+  const HEAD = 0.82; // head size relative to the shape it is drawn at
+  const TAU = Math.PI * 2;
+
+  // prettier-ignore
+  const POSES: Record<'stand' | 'sit' | 'sleep', Pose> = {
+    stand: {
+      hip: [-12, 19.5, 0], waist: [0, 19, 0], chest: [11, 20.5, 0], head: [19.5, 32, 0],
+      foreL: [12, 2.6, 4.5], foreR: [12, 2.6, -4.5], hindL: [-14, 2.6, 5], hindR: [-14, 2.6, -5],
+      t0: [-19, 23.5, 0], t1: [-27, 27.5, 0], t2: [-31, 36.5, 0], t3: [-30, 46, 0], t4: [-25, 52, 0],
+    },
+    sit: {
+      hip: [-7, 10.5, 0], waist: [-3, 16, 0], chest: [3, 22, 0], head: [6, 36, 0],
+      foreL: [9, 2.6, 4], foreR: [9, 2.6, -4], hindL: [3, 2.6, 9], hindR: [3, 2.6, -9],
+      t0: [-14, 5, 0], t1: [-22, 3, 3], t2: [-29, 3, 9], t3: [-32, 3, 17], t4: [-28, 4, 24],
+    },
+    sleep: {
+      hip: [-9, 9, 0], waist: [-1, 10, -2], chest: [7, 9, 0], head: [13.5, 10.2, 7],
+      foreL: [13, 2.6, 5], foreR: [14, 2.6, -3], hindL: [-4, 2.6, 8], hindR: [-4, 2.6, -6],
+      t0: [-16, 6, 2], t1: [-20, 3.5, 9], t2: [-15, 3, 15], t3: [-7, 3, 17], t4: [2, 3, 17],
+    },
+  };
+  const LEGS = [
+    { paw: 'foreL', root: 'chest', side: 5, offset: 0.4, bend: -1 },
+    { paw: 'foreR', root: 'chest', side: -5, offset: 0.9, bend: -1 },
+    { paw: 'hindL', root: 'hip', side: 5.5, offset: 0, bend: 1 },
+    { paw: 'hindR', root: 'hip', side: -5.5, offset: 0.5, bend: 1 },
+  ];
+
+  const rand = (a: number, b: number) => a + Math.random() * (b - a);
+  const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
+  const mix = (a: number, b: number, t: number) => a + (b - a) * t;
+  /** The signed shortest way round from angle b to angle a. */
+  const turn = (a: number, b: number) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
+  const ease = (rate: number, dt: number) => 1 - Math.exp(-rate * dt);
+
+  const track = document.querySelector<HTMLElement>('[data-cat-track]');
+  const canvas = track?.querySelector<HTMLCanvasElement>('[data-cat]');
+  const context = canvas?.getContext('2d');
+  if (track && canvas && context) start(track, canvas, context);
+
+  function start(track: HTMLElement, canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D) {
+    const tabby = track.dataset.coat === 'silver';
+    let page = findPage();
+    let colors = readColors();
+
+    // Where the cat's feet are and where they are headed, in page px.
+    let { x, y } = perch() ?? home(0.72);
+    let perched = true; // still at its default spot, so it moves along with the layout
+    let target = { x, y };
+    let scrolledAt = -1;
+    let away = false; // out of view because the page scrolled
+    let mode: 'sit' | 'walk' | 'sleep' = 'sit';
+    let side = perch() ? 1 : -1; // which way it last travelled
+    let chasing = false;
+    let speed = 0;
+    let phase = 0;
+    let time = 0;
+    let nextMove = rand(4, 8);
+    let wakeAt = 0;
+    let yaw = restYaw();
+    let headYaw = yaw;
+    // The tail trails the body: each joint turns a little later than the last.
+    const tailYaw = Array.from({ length: 5 }, () => yaw);
+    let tailGo = 0; // walk blend for the tail, slower to change than the legs
+    // Running phases, so a change of tempo never makes the motion jump.
+    let swayPhase = 0;
+    let swayRoom = 1; // how freely the tail sways, little when asleep
+    let breathPhase = 0;
+    let headPitch = 0;
+    let lids = 0; // 0 open, 1 closed
+    let nextBlink = rand(2, 5);
+    let pet = 0;
+    let swat = 1; // progress of the current swat, 1 when finished
+    const pose: Pose = structuredClone(POSES.sit);
+
+    // The pointer in client coordinates, plus when it last did something.
+    const pointer = { x: 0, y: 0, seen: false, at: 0 };
+
+    /** 0 faces right, a quarter turn faces the viewer, half a turn faces left. */
+    function restYaw() {
+      const angle = mode === 'sleep' ? 0.4 : 0.85;
+      return side > 0 ? angle : Math.PI - angle;
+    }
+
+    /** The parts of the current page the cat arranges itself around. */
+    function findPage() {
+      return {
+        text: document.querySelector('main') ?? track,
+        footer: document.querySelector('footer') ?? track,
+        title: document.querySelector('[data-cat-perch]'),
+      };
+    }
+
+    /** A spot along the bottom of the footer, by fraction of its width. */
+    function home(at: number) {
+      const box = track.getBoundingClientRect();
+      const strip = page.footer.getBoundingClientRect();
+      return inPage(strip.left - box.left + MARGIN + at * (strip.width - 2 * MARGIN), strip.bottom - box.top - 28);
+    }
+
+    function inPage(px: number, py: number) {
+      const box = track.getBoundingClientRect();
+      return {
+        x: clamp(px, MARGIN, Math.max(MARGIN, box.width - MARGIN)),
+        y: clamp(py, 64, Math.max(64, box.height - 28)),
+      };
+    }
+
+    /** The text column's edges in page px, or null when there is no room beside it. */
+    function column() {
+      const box = track.getBoundingClientRect();
+      const col = page.text.getBoundingClientRect();
+      const left = col.left - box.left;
+      return left >= GUTTER ? { left, right: col.right - box.left } : null;
+    }
+
+    /** The default spot, just left of the site title, when there is room for it. */
+    function perch() {
+      if (!page.title || !column()) return null;
+      const box = track.getBoundingClientRect();
+      const name = page.title.getBoundingClientRect();
+      return inPage(name.left - box.left - 50, name.bottom - box.top + 6);
+    }
+
+    /** Whether the cat is somewhere it does not cover the text. */
+    function settled() {
+      const col = column();
+      if (y > home(0).y - 12) return true;
+      return !!col && (x < col.left - 45 || x > col.right + 45);
+    }
+
+    /** Whether a cat with its feet at this viewport height shows enough of itself. */
+    function inView(feet: number) {
+      return feet > 45 && feet < window.innerHeight + 30;
+    }
+
+    /** Where to go when left alone: the title if it is on screen, else out of the way nearby. */
+    function restSpot() {
+      const box = track.getBoundingClientRect();
+      const col = column();
+      const strip = home(Math.random());
+      if (!col) return strip;
+      const spot = perch();
+      if (spot && inView(spot.y + box.top)) return spot;
+      if (strip.y + box.top < window.innerHeight && Math.random() < 0.3) return strip;
+      const middle = (col.left + col.right) / 2;
+      const right = x > middle !== Math.random() < 0.3;
+      const reach = Math.min(col.left - 55 - MARGIN, 150); // stay fairly close to the text
+      const near = 55 + Math.random() * Math.max(0, reach);
+      return inPage(right ? col.right + near : col.left - near, rand(0.3, 0.92) * window.innerHeight - box.top);
+    }
+
+    function readColors() {
+      const style = getComputedStyle(track);
+      const get = (name: string) => style.getPropertyValue(`--cat-${name}`).trim();
+      return {
+        fur: get('fur'), far: get('far'), crease: get('crease'), rim: get('rim'),
+        back: get('back'), belly: get('belly'), mid: get('mid'), glow: get('glow'),
+        eye: get('eye'), pupil: get('pupil'), shadow: get('shadow'), z: get('z'), light: get('light'),
+        stripe: get('stripe'), nose: get('nose'), ear: get('ear'), whisker: get('whisker'),
+      };
+    }
+
+    function resize() {
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = Math.round(WIDTH * dpr);
+      canvas.height = Math.round(HEIGHT * dpr);
+      if (reduced.matches || perched) ({ x, y } = target = perch() ?? home(0.72));
+      else if (!column() && !settled()) target = home(0.72);
+      ({ x, y } = inPage(x, y));
+      target = inPage(target.x, target.y);
+      draw();
+    }
+
+    function update(dt: number) {
+      time += dt;
+
+      // Pointer position relative to the cat's feet, in px, y up.
+      const box = track.getBoundingClientRect();
+      const px = pointer.x - box.left - x;
+      const py = box.top + y - pointer.y;
+      const quiet = time - pointer.at;
+      const distance = pointer.seen ? Math.hypot(px, py - 30) : Infinity;
+      const petting = mode === 'sit' && Math.abs(px) < 30 && py > 0 && py < 80 && pointer.seen;
+
+      // Scrolled out of view: once the page settles, stroll back in from that edge.
+      const seenY = box.top + y;
+      away = seenY < -20 || seenY > window.innerHeight + 100;
+      const returning = mode === 'walk' && inView(box.top + target.y);
+      if (!inView(seenY) && !returning && time - scrolledAt > 0.5) {
+        const spot = restSpot();
+        if (column()) {
+          if (away) {
+            x = spot.x;
+            y = inPage(x, (seenY < 0 ? -8 : window.innerHeight + 85) - box.top).y;
+          }
+          go(spot);
+          chasing = true; // hurry back into view
+        } else if (!settled()) {
+          ({ x, y } = spot);
+          mode = 'sit';
+        }
+      }
+
+      if (mode === 'sleep') {
+        if ((distance < 130 && quiet < 0.2) || time > wakeAt) {
+          mode = 'sit';
+          nextMove = time + rand(2, 5);
+        }
+      } else if (pointer.seen && quiet < 1.5 && distance > (mode === 'walk' ? 70 : 120)) {
+        // Stop beside the pointer and a little below, so as not to sit under it.
+        const beside = Math.abs(px) > 12 ? -Math.sign(px) : side;
+        go(inPage(x + px + beside * 46, y - py + 34));
+        chasing = true;
+      } else if (mode === 'sit' && !petting && time > nextMove) {
+        if (quiet > NAP_AFTER && settled()) {
+          mode = 'sleep';
+          wakeAt = time + rand(20, 40);
+        } else {
+          go(restSpot());
+        }
+      }
+
+      // Travel: turn first, then set off, and brake before the target.
+      const gapX = target.x - x;
+      const gapY = target.y - y;
+      const gap = Math.hypot(gapX, gapY);
+      const heading = Math.atan2(gapY / DEPTH, gapX);
+      let want = 0;
+      if (mode === 'walk') {
+        if (gap < 3) {
+          mode = 'sit';
+          if (pointer.seen && quiet < 4 && Math.abs(px) > 12) side = Math.sign(px);
+          else if (Math.abs(gapX) > 1) side = Math.sign(gapX);
+          const spot = perch();
+          perched = !!spot && Math.hypot(spot.x - x, spot.y - y) < 5;
+          if (perched && quiet > 1.5) side = 1; // face the title
+          nextMove = time + (settled() ? rand(5, 11) : 3.5);
+        } else {
+          if (Math.abs(gapX) > 8) side = Math.sign(gapX);
+          const top = chasing ? clamp(gap * 1.5, WALK, RUN) : WALK;
+          want = Math.min(top, gap * 3 + 8) * clamp(Math.cos(turn(heading, yaw)) * 1.5, 0, 1);
+        }
+      }
+      speed = mix(speed, want, ease(want > speed ? 5 : 12, dt));
+      if (mode === 'walk') {
+        const across = Math.abs(gapX) / gap;
+        const step = Math.min(speed * mix(DEPTH, 1, across) * dt, gap);
+        x += (gapX / gap) * step;
+        y += (gapY / gap) * step;
+        phase = (phase + (speed * dt) / SCALE / (stride() / planted())) % 1;
+      }
+
+      // Walking level, it still turns a touch toward the viewer.
+      const level = Math.cos(heading) ** 2 * 0.25 * Math.sign(Math.cos(heading));
+      const bodyYaw = mode === 'walk' ? heading + level : restYaw();
+      yaw += turn(bodyYaw, yaw) * ease(mode === 'walk' ? 9 : 5, dt);
+
+      const goal = POSES[mode === 'walk' ? 'stand' : mode];
+      const k = ease(mode === 'sleep' ? 3.5 : 8, dt);
+      const tailRates: Record<string, number> = {};
+      for (let i = 0; i < 5; i++) tailRates[`t${i}`] = ease(mode === 'sleep' ? 3 : 6 - i * 0.6, dt);
+      for (const key in pose) for (let i = 0; i < 3; i++) pose[key][i] = mix(pose[key][i], goal[key][i], tailRates[key] ?? k);
+
+      swayRoom = mix(swayRoom, mode === 'sleep' ? 0.25 : 1, ease(2, dt));
+      tailGo = mix(tailGo, clamp(speed / WALK, 0, 1), ease(2, dt));
+      swayPhase += dt * (mode === 'sleep' ? 1.1 : mix(1.5, 3.2, tailGo));
+      breathPhase += dt * (mode === 'sleep' ? 1.7 : 2.4);
+      for (let i = 0; i < 5; i++) tailYaw[i] += turn(i ? tailYaw[i - 1] : yaw, tailYaw[i]) * ease(20, dt);
+
+      // The head follows the pointer when there is one, within the neck's reach.
+      let lookYaw = yaw;
+      let lookPitch = 0;
+      if (mode === 'sleep') {
+        lookYaw = Math.PI / 2 - side * 0.35;
+        lookPitch = -0.12;
+      } else if (pointer.seen && quiet < 8) {
+        const up = py - pose.head[1] * SCALE;
+        const neck = mode === 'walk' ? 0.6 : 1.15;
+        lookYaw = yaw + clamp(turn(Math.atan2(130, px), yaw), -neck, neck);
+        lookPitch = clamp(Math.atan2(up, Math.hypot(130, px)), -0.45, 0.6);
+      } else if (mode === 'sit') {
+        lookYaw += Math.sin(time * 0.5) * 0.45;
+        lookPitch = Math.sin(time * 0.37) * 0.12;
+      }
+      headYaw += turn(lookYaw, headYaw) * ease(9, dt);
+      headPitch = mix(headPitch, lookPitch, ease(9, dt));
+
+      pet = mix(pet, petting ? 1 : 0, ease(6, dt));
+      swat = Math.min(1, swat + dt / 0.42);
+
+      let closed = mode === 'sleep' || petting ? 1 : 0;
+      if (time > nextBlink) {
+        closed = 1;
+        if (time > nextBlink + 0.11) nextBlink = time + rand(2.5, 6);
+      }
+      lids = mix(lids, closed, ease(mode === 'sleep' ? 5 : 28, dt));
+    }
+
+    function go(spot: { x: number; y: number }) {
+      target = spot;
+      chasing = false;
+      if (Math.hypot(spot.x - x, spot.y - y) > 25) {
+        mode = 'walk';
+        perched = false;
+      } else nextMove = time + rand(4, 9);
+    }
+
+    // Faster means longer strides with more time in the air, not just quicker feet.
+    const pace = () => clamp(speed / RUN, 0, 1);
+    const stride = () => mix(12, 26, pace());
+    const planted = () => mix(0.6, 0.4, pace()); // fraction of a cycle each paw is down
+
+    // World space is [right, up, toward the viewer].
+    const world = ([f, u, s]: Vec, angle = yaw): Vec => [
+      f * Math.cos(angle) - s * Math.sin(angle), u, f * Math.sin(angle) + s * Math.cos(angle),
+    ];
+    const project = ([wx, wy, wz]: Vec, r = 0): Dot => ({
+      x: wx, y: -wy * Math.cos(TILT) + wz * Math.sin(TILT), r,
+    });
+
+    /** Adds a tapered tube through the dots; every subpath winds the same way. */
+    function tube(path: Path2D, dots: Dot[]) {
+      dots.forEach((b, i) => {
+        path.moveTo(b.x + b.r, b.y);
+        path.arc(b.x, b.y, b.r, 0, TAU);
+        const a = dots[i - 1];
+        if (!a) return;
+        const d = Math.hypot(b.x - a.x, b.y - a.y);
+        if (d <= Math.abs(a.r - b.r)) return;
+        const dir = Math.atan2(b.y - a.y, b.x - a.x);
+        const spread = Math.acos((a.r - b.r) / d);
+        const at = (c: Dot, t: number) => [c.x + c.r * Math.cos(t), c.y + c.r * Math.sin(t)] as const;
+        path.moveTo(...at(a, dir - spread));
+        path.lineTo(...at(b, dir - spread));
+        path.lineTo(...at(b, dir + spread));
+        path.lineTo(...at(a, dir + spread));
+        path.closePath();
+      });
+    }
+
+    /** Resamples dots along a Catmull-Rom curve so joints read as one soft shape. */
+    function smooth(dots: Dot[], steps = 7) {
+      const out: Dot[] = [];
+      for (let i = 0; i < dots.length - 1; i++) {
+        const [a, b, c, d] = [dots[Math.max(0, i - 1)], dots[i], dots[i + 1], dots[Math.min(dots.length - 1, i + 2)]];
+        for (let n = 0; n < steps; n++) {
+          const t = n / steps;
+          const at = (k: keyof Dot) =>
+            0.5 * (2 * b[k] + (c[k] - a[k]) * t + (2 * a[k] - 5 * b[k] + 4 * c[k] - d[k]) * t * t +
+              (3 * b[k] - a[k] - 3 * c[k] + d[k]) * t * t * t);
+          out.push({ x: at('x'), y: at('y'), r: at('r') });
+        }
+      }
+      out.push(dots[dots.length - 1]);
+      return out;
+    }
+
+    /** The same curve in 3D: seven samples per joint, each a point and a radius. */
+    function smooth3(joints: [Vec, number][]): [Vec, number][] {
+      const front = smooth(joints.map(([v, r]) => ({ x: v[0], y: v[1], r })));
+      const depth = smooth(joints.map(([v, r]) => ({ x: v[2], y: 0, r })));
+      return front.map((d, i) => [[d.x, d.y, depth[i].x], d.r]);
+    }
+
+    /** How directly a world-space normal faces the camera. */
+    const toward = (n: Vec) => n[2] * Math.cos(TILT) + n[1] * Math.sin(TILT);
+
+    /**
+     *  A point on the torso: t runs hip 0 to neck 3, and on to -1 at the
+     *  very back of the rump; deg runs from the back (0) round to the belly (180).
+     */
+    function onTorso(spine: [Vec, number][], t: number, deg: number): Spot {
+      const i = clamp(t * 7, 0, spine.length - 1.001);
+      const [a, b] = [spine[Math.floor(i)], spine[Math.floor(i) + 1]];
+      const k = i % 1;
+      const along = b[0].map((v, n) => v - a[0][n]);
+      const len = Math.hypot(...along) || 1;
+      const [tx, ty, tz] = along.map((v) => v / len);
+      const [bx, bz] = [-Math.sin(yaw), Math.cos(yaw)];
+      const back: Vec = [-bz * ty, bz * tx - bx * tz, bx * ty]; // side × along
+      const angle = (deg * Math.PI) / 180;
+      const cap = (clamp(-t, 0, 1) * Math.PI) / 2;
+      const n = back.map((v, j) =>
+        (v * Math.cos(angle) + [bx, 0, bz][j] * Math.sin(angle)) * Math.cos(cap) - [tx, ty, tz][j] * Math.sin(cap),
+      ) as Vec;
+      const r = mix(a[1], b[1], k);
+      const p = project(a[0].map((v, j) => mix(v, b[0][j], k) + n[j] * r) as Vec);
+      return { x: p.x, y: p.y, seen: toward(n) > 0 };
+    }
+
+    /**
+     * Strokes markings along surface points, skipping whatever faces away. Each
+     * one swells in the middle, and all sit on a soft halo of half-dark fur.
+     */
+    function paintMarks(marks: { spots: Spot[]; w: number }[]) {
+      for (const [color, extra] of [[colors.mid, 1.1], [colors.stripe, 0]] as const) {
+        ctx.strokeStyle = color;
+        for (const { spots, w } of marks) {
+          for (let i = 1; i < spots.length; i++) {
+            const [a, b] = [spots[i - 1], spots[i]];
+            if (!a.seen || !b.seen) continue;
+            ctx.lineWidth = w * (0.35 + 0.65 * Math.sin((Math.PI * (i - 0.5)) / (spots.length - 1)) ** 0.7) + extra;
+            ctx.beginPath();
+            ctx.moveTo(a.x, a.y);
+            ctx.lineTo(b.x, b.y);
+            ctx.stroke();
+          }
+        }
+      }
+    }
+
+    /** A flat band of paler fur. */
+    function paintBand(spots: Spot[], color: string, w: number) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = w;
+      ctx.beginPath();
+      spots.forEach((p, i) => {
+        if (!p.seen) return;
+        if (spots[i - 1]?.seen) ctx.lineTo(p.x, p.y);
+        else ctx.moveTo(p.x, p.y);
+      });
+      ctx.stroke();
+    }
+
+    /** Evenly spaced [a, b] pairs along a polyline, so markings bend with the surface. */
+    function trace(points: [number, number][], steps = 6) {
+      const out = [points[0]];
+      for (let i = 1; i < points.length; i++) {
+        for (let n = 1; n <= steps; n++) {
+          out.push([mix(points[i - 1][0], points[i][0], n / steps), mix(points[i - 1][1], points[i][1], n / steps)]);
+        }
+      }
+      return out;
+    }
+
+    /** The last stretch of the tail, for its dark tip. */
+    function tailTip(dots: Dot[]) {
+      const path = new Path2D();
+      for (const d of dots.slice(-4)) path.lineTo(d.x, d.y);
+      return path;
+    }
+
+    /** Runs a drawing step clipped to a body part. */
+    function within(path: Path2D, paint: () => void) {
+      ctx.save();
+      ctx.clip(path);
+      paint();
+      ctx.restore();
+    }
+
+    /** Tapering rings across a limb or tail at the given fractions of its length. */
+    function rings(dots: Dot[], at: number[], w: number) {
+      paintMarks(at.map((f) => {
+        const i = clamp(Math.round(f * (dots.length - 1)), 1, dots.length - 1);
+        const [a, b] = [dots[i - 1], dots[i]];
+        const d = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+        const [ux, uy] = [(b.x - a.x) / d, (b.y - a.y) / d];
+        const spots = Array.from({ length: 9 }, (_, n) => {
+          const across = (n / 4 - 1) * b.r * 1.15;
+          const sag = (1 - (n / 4 - 1) ** 2) * 1.1;
+          return { x: b.x - uy * across + ux * sag, y: b.y + ux * across + uy * sag, seen: true };
+        });
+        return { spots, w };
+      }));
+    }
+
+    type Line = [points: [number, number][], w: number];
+    const both = (lines: Line[], place: (a: number, b: number, s: number) => Spot) =>
+      lines.flatMap(([points, w]) => [-1, 1].map((s) => ({ spots: trace(points).map(([a, b]) => place(a, b, s)), w })));
+
+    // The classic tabby pattern in [t, deg] on the torso, mirrored to both sides.
+    const SWIRL = Array.from({ length: 13 }, (_, i): [number, number] => {
+      const a = 0.5 + (i / 12) * TAU * 0.86;
+      return [0.92 + Math.cos(a) * 0.4, 80 + Math.sin(a) * 30];
+    });
+    // prettier-ignore
+    const NECKLACES: Line[] = [
+      [[[2.3, 65], [2.18, 120], [2.1, 180]], 1.3],
+      [[[2.58, 70], [2.48, 125], [2.4, 180]], 1.1],
+    ];
+    // prettier-ignore
+    const BODY: Line[] = [
+      [[[-0.95, 0], [0.6, 0], [2.5, 0]], 2.6], // along the spine
+      [[[-0.6, 26], [0.5, 25], [1.5, 22]], 1],
+      [SWIRL, 1.5], // the bullseye on each flank
+      [[[0.84, 82], [1.02, 82]], 2.6],
+      [[[-0.72, 40], [-0.42, 62], [-0.02, 78], [0.3, 112]], 1.7], // over the rump and thigh
+      [[[-0.3, 34], [0.08, 46], [0.36, 58]], 1.3],
+      [[[-0.68, 82], [-0.36, 98], [0, 116]], 1.5],
+      [[[-0.7, 125], [-0.4, 135], [-0.1, 146]], 1.1],
+      [[[1.55, 26], [1.66, 62], [1.55, 106]], 1.6], // shoulder bands
+      [[[1.88, 20], [2.02, 62], [1.92, 104]], 1.5],
+      [[[2.22, 18], [2.34, 45]], 1.1],
+    ];
+
+    function draw() {
+      const dpr = canvas.width / WIDTH;
+      canvas.style.transform = `translate(${(x - ORIGIN_X).toFixed(2)}px, ${(y - ORIGIN_Y).toFixed(2)}px)`;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, WIDTH, HEIGHT);
+      ctx.translate(ORIGIN_X, ORIGIN_Y);
+      ctx.scale(SCALE, SCALE);
+      ctx.lineJoin = ctx.lineCap = 'round';
+
+      const go = clamp(speed / WALK, 0, 1);
+      const breath = Math.sin(breathPhase) * (1 - go) * 0.45;
+      const bob = Math.sin(phase * TAU * 2) * go * mix(0.8, 1.7, pace());
+      const lift = (v: Vec, by: number): Vec => [v[0], v[1] + by, v[2]];
+      const hip = lift(pose.hip, bob);
+      const chest = lift(pose.chest, breath - bob);
+      const waist = lift(pose.waist, breath);
+      const skull = lift(pose.head, breath - bob * 0.6 + pet * 1.5);
+      // Poses are authored facing right; mirror them so the tail stays in front.
+      const mirror = clamp(Math.cos(yaw) * 1.6, -1, 1);
+      skull[2] *= mirror;
+
+      // Shadow
+      const c = project(world([(hip[0] + chest[0]) / 2, 0, 0]));
+      ctx.fillStyle = colors.shadow;
+      ctx.beginPath();
+      ctx.ellipse(c.x, c.y + 1, mix(17, 25, Math.abs(Math.cos(yaw))), mix(9.5, 7, Math.abs(Math.cos(yaw))), 0, 0, TAU);
+      ctx.fill();
+
+      // Torso, sampled in 3D so markings can be placed on its surface.
+      const spine = smooth3([
+        [world(hip), 10.8], [world(waist), 10.2 + breath * 0.5], [world(chest), 9.6], [world(skull), 6.8],
+      ]);
+      const torso = new Path2D();
+      tube(torso, spine.map(([v, r]) => project(v, r)));
+
+      // Tail: each joint lags the one before it, so the sway travels to the tip.
+      const tail = new Path2D();
+      const tailDots = smooth([0, 1, 2, 3, 4].map((i) => {
+        const [f, u, s] = pose[`t${i}`];
+        // The sway travels down the tail and grows toward the tip.
+        const wave = Math.sin(swayPhase - i * 0.7) * mix(2.2, 1.8, tailGo) * (i / 4) ** 1.5 * swayRoom;
+        const flip = clamp(Math.cos(tailYaw[i]) * 1.6, -1, 1);
+        return project(world([f, u + wave * 0.3, s * flip + wave], tailYaw[i]), mix(2.6, 1.8, i / 4));
+      }));
+      tube(tail, tailDots);
+
+      // Legs
+      const swatting = swat < 1 ? Math.sin(Math.PI * swat) : 0;
+      const box = swatting ? track.getBoundingClientRect() : null;
+      const duty = planted();
+      const legs = LEGS.map(({ paw, root, side: s, offset, bend }) => {
+        const u = (phase + offset) % 1;
+        const swing = u < duty ? 0 : (u - duty) / (1 - duty);
+        const reach = u < duty ? 0.5 - u / duty : swing * swing * (3 - 2 * swing) - 0.5;
+        const p = pose[paw];
+        const foot = world([p[0] + reach * stride() * go, p[1] + Math.sin(Math.PI * swing) * mix(5, 7, pace()) * go, p[2]]);
+        const from = root === 'hip' ? hip : chest;
+        const hipJoint = world([from[0], from[1] - 2, s]);
+
+        // Bat at the click with whichever front paw is on that side.
+        if (box && root === 'chest' && s * -Math.sin(yaw) * (pointer.x - box.left - x) > 0) {
+          const dx = (pointer.x - box.left - x) / SCALE - hipJoint[0];
+          const dy = (box.top + y - pointer.y) / SCALE - hipJoint[1];
+          const d = Math.max(1, Math.hypot(dx, dy));
+          const len = Math.min(d, 21);
+          foot[0] = mix(foot[0], hipJoint[0] + (dx / d) * len, swatting);
+          foot[1] = mix(foot[1], Math.max(4, hipJoint[1] + (dy / d) * len), swatting);
+          foot[2] = mix(foot[2], hipJoint[2] + 6, swatting);
+        }
+
+        const slack = Math.max(0, 15 - Math.hypot(...hipJoint.map((v, i) => v - foot[i]))) * 0.35 + 1.2;
+        const knee = hipJoint.map((v, i) => (v + foot[i]) / 2) as Vec;
+        knee[0] += Math.cos(yaw) * slack * bend;
+        knee[2] += Math.sin(yaw) * slack * bend;
+        const toe: Vec = [foot[0] + Math.cos(yaw) * 2, foot[1] - 0.2, foot[2] + Math.sin(yaw) * 2];
+        const path = new Path2D();
+        const dots = smooth([
+          project(hipJoint, root === 'hip' ? 6.4 : 4.4), project(knee, root === 'hip' ? 3.7 : 3), project(foot, 2.3),
+        ], 5);
+        tube(path, dots);
+        tube(path, [project(foot, 2.6), project(toe, 2.7)]); // the paw, a little wider than the leg
+        const shin = new Path2D();
+        tube(shin, dots.slice(-6));
+        return { path, dots, shin, depth: hipJoint[2], far: hipJoint[2] < world(waist)[2] - 1 };
+      }).sort((a, b) => a.depth - b.depth);
+
+      // Head: its own basis, so it can look around independently of the body.
+      const center = world(skull);
+      const [cy, sy, cp, sp] = [Math.cos(headYaw), Math.sin(headYaw), Math.cos(headPitch), Math.sin(headPitch)];
+      const onHead = (v: Vec): Vec => {
+        const [f, u, s] = v.map((n) => n * HEAD);
+        return [
+          center[0] + (f * cp - u * sp) * cy - s * sy,
+          center[1] + f * sp + u * cp,
+          center[2] + (f * cp - u * sp) * sy + s * cy,
+        ];
+      };
+      const head = new Path2D();
+      tube(head, [project(onHead([0, 0, -3.4]), 11 * HEAD), project(onHead([0, 0, 3.4]), 11 * HEAD)]);
+      tube(head, [project(onHead([2.5, -3.5, -3]), 8.8 * HEAD), project(onHead([2.5, -3.5, 3]), 8.8 * HEAD)]);
+      tube(head, [project(onHead([4, -3.5, 0]), 7.5 * HEAD), project(onHead([9.5, -4.2, 0]), 4 * HEAD)]);
+      const ears = [-1, 1].map((s) => {
+        const path = new Path2D();
+        const flat = pet * 2;
+        const pts = ([[1, 7, s * 11], [-1, 19 - flat, s * (10.5 + flat)], [1, 9.5, s * 1.8], [-4, 6, s * 7]] as Vec[]).map(
+          (p) => project(onHead(p)),
+        );
+        // Triangles sharing the tip give the ear some thickness.
+        for (const tri of [[0, 1, 2], [0, 1, 3], [2, 1, 3]]) {
+          const [a, b, e] = tri;
+          const cross =
+            (pts[b].x - pts[a].x) * (pts[e].y - pts[a].y) - (pts[b].y - pts[a].y) * (pts[e].x - pts[a].x);
+          // Keep one winding, or overlapping triangles would cut holes.
+          if (cross < 0) tri.reverse();
+          path.moveTo(pts[tri[0]].x, pts[tri[0]].y);
+          path.lineTo(pts[tri[1]].x, pts[tri[1]].y);
+          path.lineTo(pts[tri[2]].x, pts[tri[2]].y);
+          path.closePath();
+        }
+        return path;
+      });
+
+      const facing = (a: number, b: number) => {
+        // Direction of a face point, from the head's centre toward the camera.
+        const p = onHead([Math.cos(a) * Math.cos(b), Math.sin(b), Math.sin(a) * Math.cos(b)]);
+        return ((p[2] - center[2]) * Math.cos(TILT) + (p[1] - center[1]) * Math.sin(TILT)) / HEAD;
+      };
+
+      /** A point on the head's surface from its azimuth and elevation. */
+      const onFace = (a: number, b: number): Spot => {
+        const p = project(onHead([Math.cos(a) * Math.cos(b) * 11.2, Math.sin(b) * 11.2, Math.sin(a) * Math.cos(b) * 13.8]));
+        return { x: p.x, y: p.y, seen: facing(a, b) > 0 };
+      };
+      const paintHead = () => {
+        const band = (points: [number, number][], w: number) => {
+          for (const s of [-1, 1]) paintBand(trace(points).map(([a, b]) => onFace(a * s, b)), colors.light, w * HEAD);
+        };
+        // Pale muzzle, chin and eye surrounds.
+        band([[0, -0.52], [0.42, -0.52]], 6);
+        band([[0.3, -0.14], [0.75, -0.18]], 3.2);
+        band([[0.36, 0.42], [0.66, 0.4]], 1.6);
+        // prettier-ignore
+        paintMarks(both([
+          [[[0.07, 0.42], [0.08, 0.7], [0.12, 1.02], [0.3, 1.4]], 1], // the tabby "M"
+          [[[0.1, 0.42], [0.27, 0.62], [0.42, 0.9], [0.7, 1.2]], 1],
+          [[[0.5, 0.52], [0.64, 0.72], [0.92, 0.98]], 0.9],
+          [[[0.9, 0.02], [1.2, -0.08], [1.5, 0.02], [1.75, 0.2]], 1.1], // cheeks
+          [[[0.86, -0.24], [1.15, -0.36], [1.5, -0.3], [1.8, -0.1]], 1.1],
+          [[[0.95, -0.52], [1.25, -0.62], [1.6, -0.58]], 0.9],
+          [[[2.1, 0.75], [2.25, 0.3], [2.2, -0.3]], 1.4], // nape
+          [[[2.75, 0.9], [2.8, 0.3], [2.75, -0.3]], 1.5],
+        ], (a, b, s) => onFace(a * s, b)).map((m) => ({ ...m, w: m.w * HEAD })));
+      };
+
+      const near = legs.filter((l) => !l.far);
+      const far = legs.filter((l) => l.far);
+      const stroke = (path: Path2D, color: string | CanvasGradient, w: number) => {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = w;
+        ctx.stroke(path);
+      };
+      const shade = (from: number, to: number, a: string, b: string) => {
+        if (!tabby) return colors.fur;
+        const g = ctx.createLinearGradient(0, from, 0, to);
+        g.addColorStop(0, a);
+        g.addColorStop(1, b);
+        return g;
+      };
+      const fill = (path: Path2D, color: string | CanvasGradient) => {
+        ctx.fillStyle = color;
+        ctx.fill(path);
+        stroke(path, color, 0.3); // hides antialiasing seams between subpaths
+      };
+
+      if (colors.rim !== 'transparent') {
+        for (const path of [...far.map((l) => l.path), tail, torso, ...near.map((l) => l.path), head]) {
+          stroke(path, colors.rim, 1.5);
+        }
+        for (const path of ears) stroke(path, colors.rim, 3.5);
+      }
+      const paintLeg = ({ path, dots }: (typeof legs)[number], color: string) => {
+        fill(path, tabby && color !== colors.far ? shade(-16, 0, colors.fur, colors.belly) : color);
+        if (tabby) within(path, () => rings(dots, [0.56, 0.74, 0.92], 1));
+      };
+      const paintTail = (dots: Dot[], onTop = false) => {
+        const path = new Path2D();
+        tube(path, dots);
+        if (onTop) stroke(path, tabby ? colors.rim : colors.crease, 1.3);
+        fill(path, colors.fur);
+        if (!tabby) return;
+        within(path, () => {
+          rings(dots, [onTop ? 0.03 : 0.12, 0.25, 0.38, 0.51, 0.64, 0.76], 1.4);
+          stroke(tailTip(dots), colors.mid, 9);
+          stroke(tailTip(dots.slice(1)), colors.stripe, 9);
+        });
+      };
+      const paintSkull = () => {
+        // A crease where the head overlaps the body.
+        within(torso, () => stroke(head, colors.crease, 1.3));
+        for (const path of ears) {
+          fill(path, colors.fur);
+          stroke(path, colors.fur, 2);
+        }
+        if (tabby) {
+          for (const s of [-1, 1]) {
+            if (facing(s * 0.3, 0.2) < 0.25) continue;
+            const pts = ([[1.6, 9, s * 9.4], [0, 16.6 - pet * 2, s * (10 + pet * 2)], [1.6, 10.5, s * 4.2]] as Vec[]).map((p) => project(onHead(p)));
+            const inner = new Path2D();
+            for (const p of pts) inner.lineTo(p.x, p.y);
+            inner.closePath();
+            fill(inner, colors.ear);
+          }
+        }
+        const mid = project(center).y;
+        fill(head, shade(mid - 12, mid + 10, colors.fur, colors.belly));
+        if (tabby) within(head, paintHead);
+      };
+
+      const leaving = Math.sin(yaw) < -0.25; // walking up the page, back to the viewer
+      const curled = pose.t2[2] > 13; // the tail only wraps round the front when asleep
+      for (const leg of far) paintLeg(leg, colors.far);
+      if (!leaving && !curled) paintTail(tailDots);
+      fill(torso, shade(project(world(waist)).y - 11, project(world(waist)).y + 11, colors.back, colors.belly));
+      const place = (at: number, deg: number, s: number) => onTorso(spine, at, deg * s);
+      if (tabby) {
+        within(torso, () => {
+          for (const s of [-1, 1]) {
+            paintBand(trace([[0.4, 142], [1.5, 142]]).map(([at, deg]) => place(at, deg, s)), colors.light, 5);
+          }
+        });
+      }
+      for (const leg of near) {
+        stroke(leg.shin, colors.crease, 0.9); // keeps legs apart where they overlap
+        paintLeg(leg, colors.fur);
+      }
+      // Markings go over the tops of the legs, so thighs and shoulders carry them too.
+      if (tabby) {
+        within(torso, () => {
+          paintBand(trace([[2, 180], [2.9, 180]]).map(([at, deg]) => place(at, deg, 1)), colors.light, 8);
+          paintMarks(both([...NECKLACES, ...BODY], place));
+        });
+      }
+      paintSkull();
+      // Its root sits inside the body, so start where the tail comes out.
+      if (leaving || curled) paintTail(tailDots.slice(4), true);
+
+      // Face
+      for (const s of [-1, 1]) {
+        if (facing(s * 0.52, 0) < 0.12) continue;
+        // The eye is a patch of the head's surface: local axes across and up.
+        const at = (across: number, up: number) => {
+          const a = s * 0.52 + across / 11;
+          const p = project(onHead([Math.cos(a) * 11.2, 0.4 + up, Math.sin(a) * 13.6]));
+          return [p.x, p.y] as const;
+        };
+        const ring = (rx: number, ry: number) => {
+          const path = new Path2D();
+          for (let i = 0; i < 24; i++) path.lineTo(...at(Math.cos((i / 24) * TAU) * rx, Math.sin((i / 24) * TAU) * ry));
+          path.closePath();
+          return path;
+        };
+        if (lids > 0.75) {
+          const path = new Path2D();
+          const curve = mix(-1.3, 1.3, pet); // asleep curves down, happy curves up
+          for (let i = -4; i <= 4; i++) path.lineTo(...at((i / 4) * 2.7, curve * (1 - (i / 4) ** 2) - 0.4));
+          stroke(path, tabby ? colors.pupil : colors.eye, 1.1);
+        } else {
+          const open = 1 - lids;
+          if (tabby) stroke(ring(2.9, 3 * open), colors.pupil, 1.1);
+          fill(ring(2.9, 3 * open), colors.eye);
+          if (tabby) within(ring(2.9, 3 * open), () => {
+            const [gx, gy] = at(0, -2.2);
+            ctx.fillStyle = colors.glow;
+            ctx.beginPath();
+            ctx.ellipse(gx, gy, 2.6, 1.9, 0, 0, TAU);
+            ctx.fill();
+          });
+          fill(ring(mode === 'walk' ? 1.2 : 0.9, 2.5 * open), colors.pupil);
+          if (open > 0.6) {
+            const [gx, gy] = at(-0.9, 1.2);
+            ctx.fillStyle = '#fff';
+            ctx.beginPath();
+            ctx.arc(gx, gy, 0.6, 0, TAU);
+            ctx.fill();
+          }
+        }
+      }
+
+      if (tabby && facing(0, 0) > -0.1) {
+        const at = (f: number, u: number, s: number) => project(onHead([f, u, s]));
+        const line = (points: Dot[], color: string, w: number) => {
+          const path = new Path2D();
+          for (const p of points) path.lineTo(p.x, p.y);
+          stroke(path, color, w);
+        };
+        line([at(13, -6.6, -1.9), at(13.4, -7.1, -1), at(13.6, -6, 0), at(13.4, -7.1, 1), at(13, -6.6, 1.9)], colors.stripe, 0.6);
+        const nose = new Path2D();
+        for (const p of [at(13.4, -2.6, -1.4), at(13.4, -2.6, 1.4), at(13.9, -4.4, 0)]) nose.lineTo(p.x, p.y);
+        nose.closePath();
+        stroke(nose, colors.stripe, 1.5);
+        fill(nose, colors.nose);
+        for (const s of [-1, 1]) {
+          if (facing(s * 0.9, -0.3) < 0.1) continue;
+          line([at(10, -5, s * 6), at(8.5, -4.2, s * 18)], colors.whisker, 0.45);
+          line([at(10, -6, s * 6), at(8.5, -7, s * 17.5)], colors.whisker, 0.45);
+        }
+      }
+
+      // Snores
+      if (mode === 'sleep' && lids > 0.9) {
+        const from = project(center);
+        ctx.fillStyle = colors.z;
+        for (let i = 0; i < 3; i++) {
+          const t = (time * 0.32 + i / 3) % 1;
+          ctx.globalAlpha = Math.sin(Math.PI * t) * 0.6;
+          ctx.font = `600 ${(5 + t * 5).toFixed(1)}px ui-rounded, system-ui, sans-serif`;
+          ctx.fillText('z', from.x + 9 + t * 11 + Math.sin(t * 6) * 1.5, from.y - 15 - t * 26);
+        }
+        ctx.globalAlpha = 1;
+      }
+    }
+
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let raf = 0;
+    let last = 0;
+
+    function frame(now: number) {
+      raf = requestAnimationFrame(frame);
+      if (mode === 'sleep' && now - last < 45) return; // a sleeping cat needs few frames
+      const dt = last ? Math.min((now - last) / 1000, 0.05) : 0;
+      last = now;
+      update(dt);
+      if (!away) draw();
+    }
+
+    function sync() {
+      cancelAnimationFrame(raf);
+      last = 0;
+      if (reduced.matches) resize();
+      else raf = requestAnimationFrame(frame);
+    }
+
+    function notice(e: MouseEvent) {
+      Object.assign(pointer, { x: e.clientX, y: e.clientY, seen: true, at: time });
+    }
+    window.addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'mouse') notice(e); // a moving finger is scrolling
+    }, { passive: true });
+    window.addEventListener('scroll', () => (scrolledAt = time), { passive: true });
+    window.addEventListener('click', (e) => {
+      if (e.detail === 0) return; // from the keyboard, so it has no position
+      notice(e);
+      const box = track.getBoundingClientRect();
+      const reach = Math.hypot(e.clientX - box.left - x, box.top + y - e.clientY - 35);
+      if (reach < 95 && mode !== 'sleep' && swat === 1) swat = 0;
+    }, { passive: true });
+    document.documentElement.addEventListener('pointerleave', () => (pointer.seen = false));
+
+    new ResizeObserver(resize).observe(track);
+    document.fonts.ready.then(resize); // the title may shift once its font arrives
+    new MutationObserver(() => {
+      colors = readColors();
+      draw();
+    }).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    reduced.addEventListener('change', sync);
+
+    // On a page change, hold the cat's place on screen rather than on the page.
+    let topBefore = 0;
+    document.addEventListener('astro:before-swap', () => (topBefore = track.getBoundingClientRect().top));
+    document.addEventListener('astro:after-swap', () => {
+      page = findPage();
+      const shift = topBefore - track.getBoundingClientRect().top;
+      y += shift;
+      target = { x: target.x, y: target.y + shift };
+      resize();
+      document.fonts.ready.then(resize);
+    });
+    sync();
+  }
+</script>
