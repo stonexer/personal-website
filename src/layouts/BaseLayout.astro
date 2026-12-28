@@ -4,6 +4,7 @@ import { ClientRouter } from 'astro:transitions';
 import Header from '../components/Header.astro';
 import Footer from '../components/Footer.astro';
 import Cat from '../components/Cat.astro';
+import Analytics from '../components/Analytics.astro';
 import { useTranslations, type Lang } from '../i18n/ui';
 
 interface Props {
@@ -52,6 +53,7 @@ const pageDesc = description?.trim();
     </script>
     <!-- Swaps page content in place, so the cat carries on undisturbed. -->
     <ClientRouter />
+    <Analytics />
   </head>
   <body class="relative px-5">
     <Header lang={lang} altUrl={altUrl} />

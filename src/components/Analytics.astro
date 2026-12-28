@@ -1,0 +1,24 @@
+<script>
+  if (window.location.hostname === 'sitixi.com') {
+    const { default: posthog } = await import('posthog-js');
+
+    // The project token is a public, write-only key.
+    posthog.init('phc_zCzWDFrh3YenCSH2c6rhMYE8XVX7DHdXyA8YkvNXNRzL', {
+      api_host: 'https://us.i.posthog.com',
+      defaults: '2026-08-30',
+      // Also needs "Enable cookieless tracking" in the PostHog project settings,
+      // otherwise PostHog drops every event.
+      cookieless_mode: 'always',
+      autocapture: false,
+      disable_session_recording: true,
+      advanced_disable_flags: true,
+      // ClientRouter changes the URL before the title, so automatic capture on
+      // URL changes would record the previous page's title.
+      capture_pageview: false,
+      capture_pageleave: true,
+    });
+
+    posthog.capture('$pageview');
+    document.addEventListener('astro:after-swap', () => posthog.capture('$pageview'));
+  }
+</script>
